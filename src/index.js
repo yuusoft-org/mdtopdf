@@ -21,6 +21,32 @@ const CONFIG_PATH_KEYS = [
 const CONFIG_PATH_LIST_KEYS = ["metadata", "include"];
 const FONT_FILE_KEYS = ["fontRegular", "fontBold", "fontItalic", "fontBoldItalic"];
 
+const CONFIG_STRING_KEYS = [
+  "preset",
+  "out",
+  "pdfEngine",
+  "papersize",
+  "margin",
+  "geometry",
+  "fontsize",
+  "lineheight",
+  "defaults",
+  "font",
+  "mono",
+  "fontFamily",
+  "fontDir",
+  ...FONT_FILE_KEYS,
+  "logo",
+  "logoHeight",
+  "headheight",
+  "headsep",
+  "cjkCn",
+  "cjkJp",
+  "cjkKr"
+];
+
+const CONFIG_BOOLEAN_KEYS = ["pageNumbers", "logoAllPages", "cjk", "dryRun"];
+
 export function loadConfig(configPath) {
   if (!configPath) {
     return {};
@@ -34,7 +60,54 @@ export function loadConfig(configPath) {
     throw new Error(`Config must be a JSON object: ${configPath}`);
   }
 
+  validateConfig(parsed, configPath);
+
   return normalizeConfigPaths(parsed, path.dirname(absolutePath));
+}
+
+function validateConfig(config, configPath) {
+  const knownKeys = new Set([
+    ...CONFIG_STRING_KEYS,
+    ...CONFIG_BOOLEAN_KEYS,
+    ...CONFIG_PATH_LIST_KEYS,
+    "cjkFonts"
+  ]);
+
+  for (const [key, value] of Object.entries(config)) {
+    if (!knownKeys.has(key)) {
+      throw new Error(`Unknown config key "${key}": ${configPath}`);
+    }
+
+    if (CONFIG_STRING_KEYS.includes(key) && typeof value !== "string") {
+      throw new Error(`Config "${key}" must be a string: ${configPath}`);
+    }
+
+    if (CONFIG_BOOLEAN_KEYS.includes(key) && typeof value !== "boolean") {
+      throw new Error(`Config "${key}" must be a boolean: ${configPath}`);
+    }
+
+    if (
+      CONFIG_PATH_LIST_KEYS.includes(key) &&
+      typeof value !== "string" &&
+      !(Array.isArray(value) && value.every((item) => typeof item === "string"))
+    ) {
+      throw new Error(
+        `Config "${key}" must be a string or an array of strings: ${configPath}`
+      );
+    }
+
+    if (
+      key === "cjkFonts" &&
+      (typeof value !== "object" ||
+        value === null ||
+        Array.isArray(value) ||
+        !Object.values(value).every((item) => typeof item === "string"))
+    ) {
+      throw new Error(
+        `Config "cjkFonts" must be an object with string values: ${configPath}`
+      );
+    }
+  }
 }
 
 export function resolveOptions(cliOptions = {}) {
@@ -86,7 +159,7 @@ export function buildPandocArgs(options, inputs = []) {
     args.push(`--metadata-file=${file}`);
   }
 
-  const includeFiles = asArray(options.include);
+  const includeFiles = [...asArray(options.include)];
 
   const headerContent = buildHeaderInclude(options);
   if (headerContent.trim().length > 0) {
@@ -129,7 +202,12 @@ export function buildPandocArgs(options, inputs = []) {
   if (!inputs || inputs.length === 0) {
     args.push("-");
   } else {
-    args.push(...inputs);
+    // A bare leading-dash name would reach pandoc as an option, not a file.
+    args.push(
+      ...inputs.map((input) =>
+        input.startsWith("-") && input !== "-" ? `./${input}` : input
+      )
+    );
   }
 
   return { args, tempFiles, outputPath };
@@ -143,7 +221,8 @@ export function runPandoc(args) {
     }
     throw result.error;
   }
-  return result.status ?? 0;
+  // status is null when pandoc was killed by a signal.
+  return result.status ?? 1;
 }
 
 export function convertMarkdownToPdf(options, inputs) {
@@ -276,6 +355,10 @@ function writeTempFile(filename, content) {
 
 export function cleanupTempFiles(files) {
   for (const file of files) {
+    // Only ever remove temp dirs this module created (see writeTempFile).
+    if (!path.basename(path.dirname(file)).startsWith("mdtopdf-")) {
+      continue;
+    }
     try {
       fs.rmSync(path.dirname(file), { recursive: true, force: true });
     } catch {

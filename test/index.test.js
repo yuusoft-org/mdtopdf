@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   buildPandocArgs,
   cleanupTempFiles,
   loadConfig,
-  resolveOptions
+  resolveOptions,
+  runPandoc
 } from "../src/index.js";
 
 test("resolveOptions uses generic default preset", () => {
@@ -157,4 +160,136 @@ test("buildPandocArgs treats any font file field as a file font configuration", 
   assert.equal(args.join(" ").includes("mainfont=ExampleFont"), false);
 
   cleanupTempFiles(tempFiles);
+});
+
+test(
+  "runPandoc returns a failure status when pandoc is killed by a signal",
+  { skip: process.platform === "win32" },
+  () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mdtopdf-test-"));
+    const fakePandoc = path.join(dir, "pandoc");
+    fs.writeFileSync(
+      fakePandoc,
+      '#!/usr/bin/env node\nprocess.kill(process.pid, "SIGTERM");\n'
+    );
+    fs.chmodSync(fakePandoc, 0o755);
+
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${dir}${path.delimiter}${originalPath}`;
+    try {
+      assert.notEqual(runPandoc(["input.md"]), 0);
+    } finally {
+      process.env.PATH = originalPath;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test("buildPandocArgs does not mutate the caller's include array", () => {
+  const include = ["a.tex"];
+  const { args, tempFiles } = buildPandocArgs(
+    resolveOptions({ out: "out.pdf", logo: "brand/logo.png", include }),
+    ["input.md"]
+  );
+
+  assert.deepEqual(include, ["a.tex"]);
+  assert.ok(args.includes("--include-in-header=a.tex"));
+  assert.equal(
+    args.filter((arg) => arg.startsWith("--include-in-header=")).length,
+    2
+  );
+
+  cleanupTempFiles(tempFiles);
+});
+
+test("loadConfig rejects values with the wrong type and unknown keys", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mdtopdf-test-"));
+  const configPath = path.join(dir, "config.json");
+  const cases = [
+    [{ pageNumbers: "false" }, /pageNumbers/],
+    [{ margin: 123 }, /margin/],
+    [{ out: 123 }, /out/],
+    [{ include: [123] }, /include/],
+    [{ metadata: 123 }, /metadata/],
+    [{ cjkFonts: "PingFang SC" }, /cjkFonts/],
+    [{ margn: "2cm" }, /margn/]
+  ];
+
+  for (const [config, pattern] of cases) {
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    assert.throws(() => loadConfig(configPath), pattern, JSON.stringify(config));
+  }
+
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ pageNumbers: false, margin: "2cm", include: "a.tex" })
+  );
+  assert.equal(loadConfig(configPath).pageNumbers, false);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("buildPandocArgs does not pass a leading-dash input to pandoc as an option", () => {
+  const { args } = buildPandocArgs(resolveOptions({ out: "out.pdf" }), [
+    "--output=/tmp/x.pdf"
+  ]);
+  assert.equal(args.at(-1), "./--output=/tmp/x.pdf");
+
+  const stdin = buildPandocArgs(resolveOptions({ out: "out.pdf", dryRun: true }), ["-"]);
+  assert.equal(stdin.args.at(-1), "-");
+});
+
+test("CLI --metadata and --include do not swallow the input file", () => {
+  const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [
+      cliPath,
+      "--dry-run",
+      "--metadata",
+      "meta.yaml",
+      "--metadata",
+      "extra.yaml",
+      "--include",
+      "a.tex",
+      "input.md"
+    ],
+    { encoding: "utf8" }
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--metadata-file=meta\.yaml/);
+  assert.match(result.stdout, /--metadata-file=extra\.yaml/);
+  assert.match(result.stdout, /--include-in-header=a\.tex/);
+  assert.equal(result.stdout.includes("--metadata-file=input.md"), false);
+  assert.match(result.stdout.trim(), /-o input\.pdf input\.md$/);
+});
+
+test("CLI keeps config metadata when --metadata is not passed", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mdtopdf-test-"));
+  const configPath = path.join(dir, "config.json");
+  fs.writeFileSync(configPath, JSON.stringify({ metadata: "meta.yaml" }));
+
+  const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "--dry-run", "--config", configPath, "input.md"],
+    { encoding: "utf8" }
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--metadata-file=.*meta\.yaml/);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("cleanupTempFiles only removes mdtopdf temp directories", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keep-"));
+  const file = path.join(dir, "real.tex");
+  fs.writeFileSync(file, "keep me");
+
+  cleanupTempFiles([file]);
+
+  assert.equal(fs.readFileSync(file, "utf8"), "keep me");
+  fs.rmSync(dir, { recursive: true, force: true });
 });

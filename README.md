@@ -175,8 +175,8 @@ Pandoc and page layout:
 - `--lineheight <value>`: line spacing multiplier
 - `--page-numbers` / `--no-page-numbers`: toggle page numbers
 - `--defaults <file>`: Pandoc defaults file
-- `--metadata <file...>`: metadata files passed to Pandoc
-- `--include <file...>`: LaTeX header includes passed to Pandoc
+- `--metadata <file>`: metadata file passed to Pandoc (repeat the flag for more than one)
+- `--include <file>`: LaTeX header include passed to Pandoc (repeat the flag for more than one)
 
 Installed fonts:
 

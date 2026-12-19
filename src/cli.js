@@ -46,8 +46,8 @@ program
   .option("--cjk-jp <name>", "CJK Japanese font name")
   .option("--cjk-kr <name>", "CJK Korean font name")
   .option("--defaults <file>", "Pandoc defaults file")
-  .option("--metadata <file...>", "Additional metadata files")
-  .option("--include <file...>", "Additional LaTeX header include files")
+  .option("--metadata <file>", "Additional metadata file (repeatable)", collect)
+  .option("--include <file>", "Additional LaTeX header include file (repeatable)", collect)
   .option("--check", "Check external dependencies and exit")
   .option("--dry-run", "Print pandoc args without running")
   .option("--verbose", "Print pandoc args")
@@ -104,4 +104,8 @@ function stripUndefined(value) {
   return Object.fromEntries(
     Object.entries(value).filter(([, item]) => item !== undefined)
   );
+}
+
+function collect(value, previous) {
+  return previous ? [...previous, value] : [value];
 }
